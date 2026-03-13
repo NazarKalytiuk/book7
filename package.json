@@ -1,0 +1,26 @@
+{
+  "name": "book7",
+  "version": "0.1.0",
+  "description": "CLI for searching your local book knowledge base — like Context7 but for books",
+  "type": "module",
+  "bin": {
+    "book7": "./dist/index.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc && chmod 755 dist/index.js",
+    "prepare": "npm run build",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "commander": "^13.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
