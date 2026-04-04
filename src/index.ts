@@ -1,76 +1,181 @@
 #!/usr/bin/env node
 
 import { Command } from "commander";
-import { fetchBooks, searchBooks, fetchContext, healthCheck } from "./api.js";
-import { loadConfig, saveConfig } from "./config.js";
-import { installSkill, removeSkill, listSkills } from "./skills.js";
+import {
+  fetchBooks,
+  fetchPassage,
+  fetchPassageContext,
+  fetchSection,
+  fetchStatus,
+  healthCheck,
+  searchPassages,
+  type Passage,
+} from "./api.js";
+import { loadConfig, resolveApiUrl, saveConfig } from "./config.js";
+import { runMcpServer } from "./mcp.js";
+import { installSkill, listSkills, removeSkill } from "./skills.js";
 
-const DEFAULT_RAG_URL = "http://localhost:7777";
-
-function getRagUrl(): string {
-  const explicit = program.opts().ragUrl;
-  if (explicit) return explicit;
-  return loadConfig().ragUrl || DEFAULT_RAG_URL;
-}
+const DEFAULT_API_URL = "http://localhost:7777";
 
 const program = new Command();
 
+function getApiUrl(): string {
+  const explicit = program.opts().apiUrl as string | undefined;
+  if (explicit) return explicit;
+
+  const envApiUrl = process.env.BOOK7_API_URL || process.env.RAG_API_URL;
+  if (envApiUrl) return envApiUrl;
+
+  return resolveApiUrl(loadConfig()) || DEFAULT_API_URL;
+}
+
 program
   .name("book7")
-  .description("Search your local book knowledge base — like Context7 but for books")
-  .version("0.1.0")
-  .option("--rag-url <url>", "RAG server URL");
+  .description("CLI and MCP client for your Book RAG library")
+  .version("0.2.0")
+  .option("--api-url <url>", "Book RAG server URL");
 
-// --- books ---
 program
-  .command("books")
-  .description("List all ingested books")
+  .command("status")
+  .description("Show library status")
   .action(async () => {
-    const ragUrl = getRagUrl();
+    const apiUrl = getApiUrl();
     try {
-      const books = await fetchBooks(ragUrl);
-      if (books.length === 0) {
-        console.log("No books ingested yet.");
-        console.log("Use: rag ingest-epub <file.epub> --title <title>");
-        return;
-      }
-      console.log();
-      for (const b of books) {
-        console.log(`  ${b.book_title}`);
-        console.log(`    ID: ${b.source_stem}  |  ${b.chunks} chunks`);
-        console.log();
-      }
-    } catch (err) {
-      handleConnectionError(err, ragUrl);
+      const status = await fetchStatus(apiUrl);
+      console.log(`Server: ${apiUrl}`);
+      console.log(`Status: ${status.status}`);
+      console.log(`Collection: ${status.collection_name}`);
+      console.log(`Embedding: ${status.embedding_model}`);
+      console.log(`Rerank enabled: ${status.rerank_enabled}`);
+      console.log(`Books: ${status.books_count}`);
+      console.log(`Chunks: ${status.chunks_count}`);
+    } catch (error) {
+      handleConnectionError(error, apiUrl);
     }
   });
 
-// --- search ---
+program
+  .command("books")
+  .argument("[query]", "Optional title/source_stem filter")
+  .description("List books in the library")
+  .action(async (query?: string) => {
+    const apiUrl = getApiUrl();
+    try {
+      const response = await fetchBooks(apiUrl, { query });
+      if (response.books.length === 0) {
+        console.log("No matching books found.");
+        return;
+      }
+      console.log();
+      for (const book of response.books) {
+        console.log(`  ${book.book_title}`);
+        console.log(`    ID: ${book.source_stem}  |  ${book.chunks} chunks`);
+        console.log();
+      }
+    } catch (error) {
+      handleConnectionError(error, apiUrl);
+    }
+  });
+
 program
   .command("search")
   .argument("<query>", "What to search for in the books")
   .option("-n, --top-k <n>", "Number of results", "5")
   .option("-b, --book <stem>", "Filter by book ID (source_stem)")
-  .description("Search across ingested books")
-  .action(async (query: string, opts: { topK: string; book?: string }) => {
-    const ragUrl = getRagUrl();
+  .option("--full-text", "Include full passage text")
+  .description("Search structured passages across the library")
+  .action(
+    async (
+      query: string,
+      opts: { topK: string; book?: string; fullText?: boolean },
+    ) => {
+      const apiUrl = getApiUrl();
+      try {
+        const response = await searchPassages(apiUrl, {
+          q: query,
+          top_k: parseInt(opts.topK, 10),
+          book: opts.book,
+          include_text: Boolean(opts.fullText),
+        });
+        if (response.results.length === 0) {
+          console.log("No passages found.");
+          return;
+        }
+
+        for (const [index, result] of response.results.entries()) {
+          printPassageSummary(index + 1, result, Boolean(opts.fullText));
+        }
+      } catch (error) {
+        handleConnectionError(error, apiUrl);
+      }
+    },
+  );
+
+program
+  .command("passage")
+  .argument("<doc-id>", "Passage ID")
+  .description("Fetch a single passage by doc_id")
+  .action(async (docId: string) => {
+    const apiUrl = getApiUrl();
     try {
-      const text = await fetchContext(ragUrl, {
-        q: query,
-        top_k: parseInt(opts.topK),
-        book: opts.book,
-      });
-      console.log();
-      console.log(text);
-    } catch (err) {
-      handleConnectionError(err, ragUrl);
+      const response = await fetchPassage(apiUrl, docId);
+      printPassageSummary(1, response.passage, true);
+    } catch (error) {
+      handleConnectionError(error, apiUrl);
     }
   });
 
-// --- skills ---
-const skills = program
-  .command("skills")
-  .description("Manage AI coding skills");
+program
+  .command("context")
+  .argument("<doc-id>", "Passage ID")
+  .option("--before <n>", "Chunks before the center passage", "1")
+  .option("--after <n>", "Chunks after the center passage", "1")
+  .description("Expand passage context with neighboring chunks")
+  .action(async (docId: string, opts: { before: string; after: string }) => {
+    const apiUrl = getApiUrl();
+    try {
+      const response = await fetchPassageContext(apiUrl, {
+        doc_id: docId,
+        before: parseInt(opts.before, 10),
+        after: parseInt(opts.after, 10),
+      });
+      console.log(`${response.book_title}${response.section ? ` > ${response.section}` : ""}`);
+      console.log(
+        `doc_id=${response.doc_id} | chunks=${response.chunk_count} | before=${response.before} | after=${response.after}`,
+      );
+      console.log();
+      console.log(response.text);
+    } catch (error) {
+      handleConnectionError(error, apiUrl);
+    }
+  });
+
+program
+  .command("section")
+  .requiredOption("-b, --book <stem>", "Book source_stem")
+  .requiredOption("-s, --section <name>", "Section title")
+  .description("Fetch a full section")
+  .action(async (opts: { book: string; section: string }) => {
+    const apiUrl = getApiUrl();
+    try {
+      const response = await fetchSection(apiUrl, opts);
+      console.log(`${response.book_title} > ${response.section}`);
+      console.log(`book=${response.book} | chunks=${response.chunk_count}`);
+      console.log();
+      console.log(response.text);
+    } catch (error) {
+      handleConnectionError(error, apiUrl);
+    }
+  });
+
+program
+  .command("mcp")
+  .description("Run the MCP stdio proxy against the configured Book RAG API")
+  .action(() => {
+    runMcpServer(getApiUrl());
+  });
+
+const skills = program.command("skills").description("Manage AI coding skills");
 
 skills
   .command("install")
@@ -79,22 +184,18 @@ skills
   .option("--global", "Install globally (~/.claude/skills/)")
   .description("Install the search-book skill")
   .action(async (opts) => {
-    const ragUrl = getRagUrl();
-
-    // Verify server is reachable
-    const ok = await healthCheck(ragUrl);
+    const apiUrl = getApiUrl();
+    const ok = await healthCheck(apiUrl);
     if (!ok) {
-      console.error(`Cannot reach RAG server at ${ragUrl}`);
-      console.error("Start it first: rag serve --port 7777");
+      console.error(`Cannot reach Book RAG server at ${apiUrl}`);
       process.exitCode = 1;
       return;
     }
 
     console.log("Installing search-book skill...");
-    await installSkill(ragUrl, opts);
+    await installSkill(apiUrl, opts);
     console.log();
-    console.log("The skill will activate when you ask about topics in your books.");
-    console.log(`RAG server URL: ${ragUrl}`);
+    console.log(`Book RAG server URL: ${apiUrl}`);
   });
 
 skills
@@ -116,75 +217,89 @@ skills
     await listSkills(opts);
   });
 
-// --- setup (shortcut) ---
 program
   .command("setup")
   .option("--claude", "Set up for Claude Code")
   .option("--cursor", "Set up for Cursor")
   .option("--global", "Install globally")
-  .description("Quick setup: verify server and install skill")
+  .description("Quick setup: verify API and install skill")
   .action(async (opts) => {
-    const ragUrl = getRagUrl();
+    const apiUrl = getApiUrl();
 
     console.log("book7 setup");
     console.log();
 
-    // Check server
-    process.stdout.write(`  Checking RAG server at ${ragUrl}... `);
-    const ok = await healthCheck(ragUrl);
+    process.stdout.write(`  Checking Book RAG server at ${apiUrl}... `);
+    const ok = await healthCheck(apiUrl);
     if (!ok) {
-      console.log("✗");
+      console.log("x");
       console.error();
-      console.error("  RAG server is not running. Start it:");
-      console.error("    rag serve --port 7777");
+      console.error(`  Book RAG server is not reachable at ${apiUrl}`);
       process.exitCode = 1;
       return;
     }
-    console.log("✓");
+    console.log("ok");
 
-    // List books
-    const books = await fetchBooks(ragUrl);
-    console.log(`  Found ${books.length} book(s):`);
-    for (const b of books) {
-      console.log(`    - ${b.book_title} (${b.chunks} chunks)`);
+    const books = await fetchBooks(apiUrl);
+    console.log(`  Found ${books.total} book(s):`);
+    for (const book of books.books) {
+      console.log(`    - ${book.book_title} (${book.chunks} chunks)`);
     }
     console.log();
 
-    // Install skill
     console.log("  Installing skill...");
-    await installSkill(ragUrl, opts);
+    await installSkill(apiUrl, opts);
     console.log();
-    console.log("Done! Try asking your AI assistant about topics from your books.");
+    console.log("Done.");
   });
 
-// --- config ---
 program
   .command("config")
-  .argument("[url]", "RAG server URL to save")
-  .description("Show or set the persistent RAG server URL")
+  .argument("[url]", "Book RAG API URL to save")
+  .description("Show or set the persistent API URL")
   .action((url?: string) => {
     if (url) {
-      // Normalize: add http:// if missing
-      if (!url.startsWith("http://") && !url.startsWith("https://")) {
-        url = `http://${url}`;
-      }
-      saveConfig({ ...loadConfig(), ragUrl: url });
-      console.log(`Saved RAG URL: ${url}`);
-    } else {
-      const config = loadConfig();
-      const current = config.ragUrl || DEFAULT_RAG_URL;
-      const source = config.ragUrl ? "~/.book7.json" : "default";
-      console.log(`RAG URL: ${current} (${source})`);
+      const normalized = normalizeUrl(url);
+      saveConfig({ ...loadConfig(), apiUrl: normalized });
+      console.log(`Saved API URL: ${normalized}`);
+      return;
     }
+
+    const config = loadConfig();
+    const current = resolveApiUrl(config) || DEFAULT_API_URL;
+    const source = resolveApiUrl(config) ? "~/.book7.json" : "default";
+    console.log(`API URL: ${current} (${source})`);
   });
 
-function handleConnectionError(err: unknown, ragUrl: string): void {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("ECONNREFUSED") || msg.includes("fetch failed")) {
-    console.error(`Cannot connect to RAG server at ${ragUrl}`);
-    console.error("Make sure the server is running: rag serve --port 7777");
+function normalizeUrl(url: string): string {
+  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    return `http://${url}`;
+  }
+  return url;
+}
+
+function printPassageSummary(
+  index: number,
+  passage: Passage,
+  includeText: boolean,
+): void {
+  console.log(`\n[${index}] ${passage.book_title}`);
+  console.log(`  doc_id: ${passage.doc_id}`);
+  console.log(`  pages: ${passage.page_start}-${passage.page_end}`);
+  if (passage.section) {
+    console.log(`  section: ${passage.section}`);
+  }
+  console.log(`  score: ${passage.score.toFixed(3)}`);
+  console.log();
+  console.log(includeText ? passage.text ?? passage.snippet : passage.snippet);
+}
+
+function handleConnectionError(error: unknown, apiUrl: string): void {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("ECONNREFUSED") || message.includes("fetch failed")) {
+    console.error(`Cannot connect to Book RAG server at ${apiUrl}`);
   } else {
-    console.error(`Error: ${msg}`);
+    console.error(`Error: ${message}`);
   }
   process.exitCode = 1;
 }

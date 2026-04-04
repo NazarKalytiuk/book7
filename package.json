@@ -1,17 +1,24 @@
 {
   "name": "book7",
-  "version": "0.1.0",
-  "description": "CLI for searching your local book knowledge base — like Context7 but for books",
+  "version": "0.2.0",
+  "description": "CLI and MCP client for a remote Book RAG library",
   "type": "module",
   "bin": {
-    "book7": "./dist/index.js"
+    "book7": "./dist/index.js",
+    "book7-mcp": "./dist/mcp-stdio.js"
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc && chmod 755 dist/index.js",
+    "build": "tsc && chmod 755 dist/index.js dist/mcp-stdio.js",
     "prepare": "npm run build",
     "dev": "tsc --watch"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NazarKalytiuk/book7.git"
+  },
+  "homepage": "https://github.com/NazarKalytiuk/book7",
+  "keywords": ["mcp", "rag", "books", "cli", "agent"],
   "dependencies": {
     "commander": "^13.1.0"
   },

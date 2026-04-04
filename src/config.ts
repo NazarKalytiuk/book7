@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 interface Config {
+  apiUrl?: string;
   ragUrl?: string;
 }
 
@@ -24,4 +25,8 @@ export function loadConfig(): Config {
 
 export function saveConfig(config: Config): void {
   writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2) + "\n");
+}
+
+export function resolveApiUrl(config: Config): string | undefined {
+  return config.apiUrl || config.ragUrl;
 }
