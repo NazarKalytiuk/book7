@@ -32,7 +32,7 @@ function getApiUrl(): string {
 program
   .name("book7")
   .description("CLI and MCP client for your Book RAG library")
-  .version("0.2.0")
+  .version("0.2.1")
   .option("--api-url <url>", "Book RAG server URL");
 
 program
