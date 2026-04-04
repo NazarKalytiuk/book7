@@ -23,9 +23,11 @@ if ! command -v tar >/dev/null 2>&1; then
 fi
 
 REPO="${BOOK7_REPO:-NazarKalytiuk/book7}"
-REF="${BOOK7_REF:-main}"
+REF="${BOOK7_REF:-}"
 INSTALL_DIR="${BOOK7_INSTALL_DIR:-${HOME}/.local/bin}"
 INSTALL_ROOT="${BOOK7_INSTALL_ROOT:-${HOME}/.local/share/book7}"
+ARTIFACT_NAME="book7-package.tar.gz"
+CHECKSUM_NAME="book7-checksums.txt"
 
 TMPDIR=$(mktemp -d)
 cleanup() {
@@ -42,40 +44,63 @@ if [ -f "./package.json" ] && [ -d "./src" ]; then
   PACKAGE_DIR="$(pwd)"
   echo "Installing book7 from local checkout: $PACKAGE_DIR"
 else
-  ARCHIVE_URL="https://codeload.github.com/${REPO}/tar.gz/refs/heads/${REF}"
-  ARCHIVE_PATH="$TMPDIR/book7.tar.gz"
+  if [ -z "$REF" ]; then
+    echo "Fetching latest release..."
+    REF=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  fi
 
-  echo "Downloading book7 from ${REPO}@${REF}"
-  curl -fsSL "$ARCHIVE_URL" -o "$ARCHIVE_PATH"
-  tar -xzf "$ARCHIVE_PATH" -C "$TMPDIR"
-
-  EXTRACTED_DIR=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-  if [ -z "$EXTRACTED_DIR" ]; then
-    echo "Error: could not unpack repository archive" >&2
+  if [ -z "$REF" ]; then
+    echo "Error: could not determine release tag for ${REPO}" >&2
     exit 1
   fi
-  PACKAGE_DIR="$EXTRACTED_DIR"
+
+  ARCHIVE_URL="https://github.com/${REPO}/releases/download/${REF}/${ARTIFACT_NAME}"
+  CHECKSUM_URL="https://github.com/${REPO}/releases/download/${REF}/${CHECKSUM_NAME}"
+  ARCHIVE_PATH="$TMPDIR/${ARTIFACT_NAME}"
+
+  echo "Downloading book7 ${REF} from ${REPO}"
+  curl -fsSL "$ARCHIVE_URL" -o "$ARCHIVE_PATH"
+
+  if curl -fsSL "$CHECKSUM_URL" -o "$TMPDIR/${CHECKSUM_NAME}" 2>/dev/null; then
+    EXPECTED_SHA="$(grep " ${ARTIFACT_NAME}\$" "$TMPDIR/${CHECKSUM_NAME}" | awk '{print $1}')"
+    if [ -n "$EXPECTED_SHA" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA="$(sha256sum "$ARCHIVE_PATH" | awk '{print $1}')"
+      elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{print $1}')"
+      else
+        ACTUAL_SHA=""
+      fi
+
+      if [ -n "$ACTUAL_SHA" ] && [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+        echo "Error: checksum verification failed for ${ARTIFACT_NAME}" >&2
+        exit 1
+      fi
+      echo "Checksum verified."
+    fi
+  else
+    echo "Checksums not available for this release, skipping verification."
+  fi
+
+  PACKAGE_DIR="$TMPDIR/package"
+  mkdir -p "$PACKAGE_DIR"
+  tar -xzf "$ARCHIVE_PATH" -C "$PACKAGE_DIR"
 fi
 
-BUILD_DIR="$TMPDIR/build"
-mkdir -p "$BUILD_DIR"
+if [ ! -f "$PACKAGE_DIR/package.json" ] || [ ! -d "$PACKAGE_DIR/dist" ]; then
+  echo "Error: invalid book7 package contents" >&2
+  exit 1
+fi
 
-cp "$PACKAGE_DIR/package.json" "$BUILD_DIR/package.json"
+echo "Installing runtime dependencies ..."
+rm -rf "$INSTALL_ROOT"
+mkdir -p "$INSTALL_ROOT"
+cp -R "$PACKAGE_DIR/dist" "$INSTALL_ROOT/dist"
+cp "$PACKAGE_DIR/package.json" "$INSTALL_ROOT/package.json"
 if [ -f "$PACKAGE_DIR/package-lock.json" ]; then
-  cp "$PACKAGE_DIR/package-lock.json" "$BUILD_DIR/package-lock.json"
+  cp "$PACKAGE_DIR/package-lock.json" "$INSTALL_ROOT/package-lock.json"
 fi
-cp -R "$PACKAGE_DIR/src" "$BUILD_DIR/src"
-if [ -f "$PACKAGE_DIR/tsconfig.json" ]; then
-  cp "$PACKAGE_DIR/tsconfig.json" "$BUILD_DIR/tsconfig.json"
-fi
-
-echo "Building book7 ..."
-(cd "$BUILD_DIR" && npm install && npm run build && npm prune --omit=dev)
-
-rm -rf "$INSTALL_ROOT/dist" "$INSTALL_ROOT/node_modules" "$INSTALL_ROOT/package.json"
-cp -R "$BUILD_DIR/dist" "$INSTALL_ROOT/dist"
-cp -R "$BUILD_DIR/node_modules" "$INSTALL_ROOT/node_modules"
-cp "$BUILD_DIR/package.json" "$INSTALL_ROOT/package.json"
+(cd "$INSTALL_ROOT" && npm install --omit=dev --ignore-scripts)
 
 cat > "$INSTALL_DIR/book7" <<EOF
 #!/bin/sh

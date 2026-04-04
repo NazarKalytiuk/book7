@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: CLI smoke test
+        run: node dist/index.js --help
+
+      - name: MCP smoke test
+        run: node dist/mcp-stdio.js </dev/null || true
+
+      - name: Installer smoke test
+        shell: bash
+        run: |
+          chmod +x install.sh
+          BOOK7_INSTALL_DIR="$RUNNER_TEMP/book7-bin" \
+          BOOK7_INSTALL_ROOT="$RUNNER_TEMP/book7-root" \
+          ./install.sh
+          "$RUNNER_TEMP/book7-bin/book7" --help

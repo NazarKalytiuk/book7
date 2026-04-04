@@ -11,6 +11,8 @@ The actual indexed data lives in the Book RAG server. `book7` talks to that serv
 
 ## Install
 
+Latest release:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/book7/main/install.sh | sh
 ```
@@ -33,6 +35,8 @@ The installer builds the client locally and installs two wrappers:
 
 - `book7`
 - `book7-mcp`
+
+For GitHub installs, `install.sh` downloads the latest release artifact `book7-package.tar.gz`, verifies `book7-checksums.txt` when available, installs runtime dependencies, and writes the wrappers.
 
 ## Configure
 
@@ -101,3 +105,17 @@ Recommended deployment model:
 - run `rag` on one machine in your LAN or on your server
 - install `book7` on every client machine
 - point each `book7` / `book7-mcp` instance at the shared API URL
+
+## Releases
+
+Push a tag like `v0.2.0` to trigger the release workflow:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+That workflow publishes:
+
+- `book7-package.tar.gz`
+- `book7-checksums.txt`
